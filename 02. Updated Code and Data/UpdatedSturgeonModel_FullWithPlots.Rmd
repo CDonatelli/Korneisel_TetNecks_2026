@@ -1,0 +1,1374 @@
+---
+title: "Sturgeon Vertebrae Mechanics and Early Tetrapod Neck Mobility (revised)"
+output:
+  pdf_document: default
+  html_notebook: default
+---
+# Introduction
+This notebook runs the material-property calculations, supplemental figures, and range-of-motion estimates for the paper: Early tetrapod neck mobility modeled using an extant analogue (Korneisel et al. 2026, Nature, doi:10.1038/s41586-026-11158-3).
+
+Please email both dana.korneisel@ebc.uu.se and cdonatel@uw.edu with any questions or requests.
+
+## Revision notes (October 2026)
+This version corrects and extends the analysis published with the paper. Each change is marked in the section where it occurs.
+
+1. **Units (torsion).** Vertebral triangle base and height are recorded in cm; they were divided by 1000 instead of 100 when calculating the polar moment of area (J), which overestimated G.
+2. **Formulae.** J for the triangle had its coefficients swapped (now J = (bh/144)(3b^2 + 4h^2)); the dorsoventral second moment of area now uses /36 instead of /48; flexural rigidity now uses the three-point bending equation EI = F*L^3/(48*d) (written as moment over curvature) instead of F*L/d; torsion angles are in radians.
+3. **Re-extraction of the bending trials.** Trials were re-processed with bend_3pt_cycle1() (cycle 1 only, baseline-zeroed), with the set depression depths from the Methods (5 mm lateral, 3 mm dorsoventral). The function also reports the pin travel before contact and the tangent (linear-region) stiffness.
+4. **Bending stiffness calculations.** Calculated E using updated deflection measured from contact, slope of the linear region (tangent stiffness), and a Timoshenko shear correction, in addition to the original max load and displacement calcualtion.
+5. **Extinct-taxon model.** Muscle force now uses the muscle area for each bending direction minus the vertebral column (lateral: one lateral half of the oval; extension: the part of the oval above the notochord). Muscles are modeled as pulling along a line of action from the notochord at the base of the neck to the skull, which bends the neck by a moment rather than a sideways push on the head (see section 3).
+6. **Extinct-taxon model.** The original column-only beam model is kept for comparison (and reproduces Extended Data Table 2 when given the published moduli). The revised model treats the neck as the vertebral column plus surrounding soft tissue, uses the measured vertebral cross-sections from Extended Data Fig. 2, and places the bending axis at the notochord.
+
+## Data files
+- SturgeonBending_reprocessed_02.csv: bending trials re-extracted with bend_3pt_cycle1() (ProcessAllTrials02.R)
+- SturgeonTorsion_reprocessed_Nov01.csv: torsion trials.
+- ExtinctTaxa_SectionGeometry.csv: cross-section and continuity measurements from Extended Data Fig. 2 (anterior and lateral views, 1 cm scale bars) and the idealized sturgeon section (Extended Data Fig. 1D) and lateral schematic (Fig. 1a)
+
+## References
+- Cowper, G. R. (1966). The shear coefficient in Timoshenko's beam theory. J. Appl. Mech. 33, 335-340. (shear form factor)
+- EngineersViews (n.d.). 3 point bending test equations: formula & guide. https://engineersviews.com/blog/3-point-bending-test-equations/ (Timoshenko three-point bending form; note the shear coefficient convention discussed below)
+- Fukunaga, T. et al. (1996). Specific tension of human plantar flexors and dorsiflexors. J. Appl. Physiol. 80, 158-165. (PCSA vs anatomical cross-section)
+- Gartner, S. M. et al. (2022). Suction feeding of West African lungfish (Protopterus annectens): an XROMM analysis. Biol. Open 11, bio059447. (validation data used in the paper)
+- Hibbeler, R. C. (2010). Mechanics of Materials, 8th edn. Pearson Prentice Hall. (beam bending, second moments of area, parallel-axis theorem)
+- Johnston, I. A. & Altringham, J. D. (1985). Evolutionary adaptation of muscle power output to environmental temperature: force-velocity characteristics of skinned fibres isolated from antarctic, temperate and tropical marine fish. Pflugers Arch. 405, 136-140. (fish fast-muscle isometric stress, 156-231 kN m^-2)
+- Johnston, I. A. & Salamonski, J. (1984). Power output and force-velocity relationship of red and white muscle fibres from the Pacific blue marlin (Makaira nigricans). J. Exp. Biol. 111, 171-177. (red 57, white 176 kN m^-2)
+- Long, J. H. Jr, Koob-Emunds, M., Sinwell, B. & Koob, T. J. (2002). The notochord of hagfish Myxine glutinosa: visco-elastic properties and mechanical functions during steady swimming. J. Exp. Biol. 205, 3819-3831. (notochord E 4-8 MPa, mean 4.97 MPa; notochord = 75% of body EI; intact body E ~0.38 MPa)
+- Naughton, L. F., Kruppert, S., Jackson, B., Porter, M. E. & Donatelli, C. M. (2021). A tail of four fishes: an analysis of kinematics and material properties of elongate fishes. Integr. Comp. Biol. 61, 603-612. (vertebral column share of body stiffness: ~17-29% abdominal, 8-64% tail, read from Fig. 5)
+- Powell, P. L., Roy, R. R., Kanim, P., Bello, M. A. & Edgerton, V. R. (1984). Predictability of skeletal muscle tension from architectural determinations in guinea pig hindlimbs. J. Appl. Physiol. 57, 1715-1721. (specific tension 22.5 N cm^-2)
+- Rospars, J.-P. & Meyer-Vernet, N. (2016). Force per cross-sectional area from molecules to muscles: a general property of biological motors. R. Soc. Open Sci. 3, 160313. (muscle stress range used in the paper)
+- Timoshenko, S. P. (1921). On the correction for shear of the differential equation for transverse vibrations of prismatic bars. Philos. Mag. 41, 744-746.
+- Maximum neck moments of adult men (flexion ~30, lateral bending ~32, extension ~51 N m): Ann. Biomed. Eng. (2014), doi:10.1007/s10439-014-1046-0. (sanity check on muscle force)
+
+# Libraries
+```{r, echo=FALSE, message=FALSE}
+# For reading in data
+library(readr)
+
+# For making plots
+library(ggplot2)
+library(ggthemes)
+library(RColorBrewer)
+library(cowplot)
+library(scales)
+
+# For filtering and sorting
+library(dplyr)
+```
+
+# Model settings
+#################### Section ADDED 10/26 ####################
+Modelling choices are set here so they can be set before looking at the results and reported alongside them. Ranges are run for every input; the "central" values are used for the summary table.
+```{r}
+# --- Bending stiffness definition (see "Bending Mechanics") ---
+K_method <- "tangent"          # "uncorrected", "contact", or "tangent"
+
+# --- Timoshenko shear correction ---
+nu    <- 0.3  # Poisson's ratio (bone); sensitivity to 0.4-0.49 is checked below
+alpha <- 6/5  # shear form factor = 1/kappa_s, kappa_s = 5/6 (rectangle; Cowper 1966)
+
+# --- Notochord modulus used in the extinct-taxon model ---
+# The isolated sturgeon notochords were cut and went through one freeze-thaw 
+# cycle, so they lost internal pressure. Long et al. (2002) measured fresh, 
+# hagfish notochords at 4-8 MPa (mean 4.97 MPa); treat as an upper bound.
+noto_source    <- "measured"    # "measured" or "hagfish"
+E_noto_hagfish <- 4.97e6        # Pa
+
+# --- Soft tissue around the column (muscle + skin), effective passive modulus ---
+# Calibrated from hagfish: intact-body E ~0.38 MPa with 25% of body EI from tissue
+# outside the notochord -> E_soft ~ 0.25 x 0.38 ~ 0.1 MPa (Long et al. 2002).
+# Morrow et al. 2010 calculated about 0.45 MPa in a rabbit
+# Naughton et al. shows that soft tissue contributes anywhere from 8-64% of
+# bending stiffness. Using Long's E we get 0.08 x 0.38 - 0.64 x 0.38 (0.03 - 0.24 MPa) 
+E_soft_vals    <- c(0.1e6, 0.24e6, 0.45e6)   # Pa
+E_soft_central <- 0.24e6
+
+# --- Muscle force = specific tension x muscle area ---
+# Specific tension: fish fast muscle 156-231 kPa at body temperature (Johnston &
+# Altringham 1985); white 176 / red 57 kPa (Johnston & Salamonski 1984); mammalian
+# mixed muscle ~225 kPa (Powell et al. 1984); 200-300 kPa used in the paper (Rospars &
+# Meyer-Vernet 2016).
+pressures  <- c(100000, 200000, 300000)     # Pa
+P_central  <- 200000
+
+# Fraction of the half-oval behind the skull that is head-moving muscle. We originally
+# estimated high, the whole half-oval, but that is unlikely since there are more muscles
+# in making up the area of the neck than the ones pulling on the skull
+musc_fracs   <- c(1/8, 1/6, 1/4, 1/3, 1/2)
+musc_central <- 1/4
+
+# --- Oval dimensions in Supplementary Fig. 3 ---
+# a (skull height) and b (skull width) in Supp. Fig. 3 are the full height and width of
+# the skull. The paper calculated the oval area as A = pi*a*b, which treats them as
+# semi-axes and overestimates the area Here the semi-axes are a/2 and b/2.
+# To just show the corrected version
+oval_readings <- c(full = TRUE)
+
+# To also show the published (semi-axis) reading for comparison uncomment below: 
+# oval_readings <- c(full = TRUE, semi = FALSE)
+
+# --- Muscle line of action ---
+# Each muscle is modeled as a straight line from the notochord at the base of the neck
+# (origin) to the skull (insertion), a distance c from the notochord axis, so it pulls at
+# phi = atan(c/L) to the neck. 
+# - "centroid" places the insertion at the centroid of the muscle area (where its force acts); 
+# - "rim" places the insertion at the outer edge of the oval (overstates lever arm). 
+insertion_at <- "centroid"     # "centroid" or "rim"
+```
+
+
+# Reading in data
+The following code reads in the material testing data used in the plots and models.
+```{r, message=FALSE}
+# Torsion trials re-extracted with torsion_cycle1()
+SturgeonTorsionOrig <- read_csv("SturgeonTorsion_reprocessed_Nov01.csv", show_col_types = FALSE)
+
+# Bending trials re-extracted with bend_3pt_cycle1()
+SturgeonBendingOrig <- read_csv("SturgeonBending_reprocessed_Nov01.csv", show_col_types = FALSE)
+
+# Vertebral cross-section and continuity measurements for the extinct taxa and sturgeon
+# (from Extended Data Figs. 1D and 2, and Fig. 1a; Section ADDED 10/26)
+SectionGeo <- read.csv("ExtinctTaxa_SectionGeometry.csv", check.names = FALSE)
+```
+
+# Processing Torsion Data - Polar Moment of Inertia
+#################### Section UPDATED 10/25 ####################
+1) Map the position column to a factor.
+
+2) Create two sub-data frames for the two dissection conditions (whole vertebral column, "column"; notochord only, "notochord"), because cross-section shape determines the polar moment of area (J, m^4).
+
+3) Calculate J
+  3a) Notochord: circle, J = pi*D^4/32, where D is the notochord diameter (recorded in mm; divide by 1000 to get m).
+  3b) Vertebral column: triangle. Because I_lat and I_dv are both taken about the centroid, J = I_lat + I_dv = h*b^3/48 + h^3*b/36 = (b*h/144)(3b^2 + 4h^2), where h and b are the height and base of the estimated vertebral triangle (recorded in cm; divide by 100 to get m).
+  - CORRECTED: base and height were previously divided by 1000, and the coefficients 3 and 4 were swapped.
+
+4) Merge back into a single data frame: SturgeonTorsion
+```{r, message=FALSE}
+# 1) Map position column to a factor
+SturgeonTorsionOrig$Position <- as.factor(SturgeonTorsionOrig$Position)
+
+# 2) Filter data by dissection condition
+STVert <- filter(SturgeonTorsionOrig, dissection == "column")
+STNoto <- filter(SturgeonTorsionOrig, dissection == "notochord")
+
+# 3a) Polar moment of area, notochord (diameter in mm)
+STNoto$J <- (pi*(STNoto$diameter/1000)^4)/32
+
+# 3b) Polar moment of area, vertebral column (base and height in cm)
+STVert$J <- (((STVert$base/100)*(STVert$height/100))/144) *
+  (3*(STVert$base/100)^2 + 4*(STVert$height/100)^2)
+
+# 4) Merge data into a single data frame
+SturgeonTorsion <- rbind(STNoto, STVert)
+```
+
+# Processing Torsion Data - Torsional Mechanics
+Gage length is in mm (divide by 1000 to get m). Angles are converted from degrees to radians.
+
+1) Torsional rigidity GJ = T*L/theta (N·m^2/rad), where T is maximum torque (N·m), L is gage length (m), and theta is the angle at maximum torque (radians).
+
+2) Torsional stiffness GJ/L = T/theta (N·m/rad).
+
+3) Modulus of rigidity G = GJ/J (Pa).
+```{r, message=FALSE}
+theta_rad <- SturgeonTorsion$cycle1MaxAngle*pi/180
+
+# 1) Torsional Rigidity
+SturgeonTorsion$GJ <- (SturgeonTorsion$cycle1MaxLoad*(SturgeonTorsion$Gage/1000))/theta_rad
+
+# 2) Torsional Stiffness
+SturgeonTorsion$GJL <- SturgeonTorsion$cycle1MaxLoad/theta_rad
+
+# 3) Torsion Modulus
+SturgeonTorsion$G <- SturgeonTorsion$GJ/SturgeonTorsion$J
+```
+
+# Processing Bending Data - Second Moment of Area
+#################### Section UPDATED 10/25 ####################
+1) Map the position column to a factor.
+
+2) Create sub-data frames for the two dissection conditions.
+
+3) Notochord: circle, I = pi*r^4/4, where r is the notochord radius (diameter recorded in mm).
+
+4) Create sub-data frames for the two bending orientations; I depends on the bending axis and is not symmetrical for a triangle.
+
+5) Vertebral column: triangle (base and height recorded in cm)
+  5a) Lateral bending: I = h*b^3/48
+  5b) Dorsoventral bending: I = h^3*b/36 (centroidal axis of a triangle). 
+  CORRECTED: previously /48 in the code (the paper's equation 4 was correct).
+
+6) Merge back into a single data frame: SturgeonBending
+```{r, message=FALSE}
+# 1) Map position column to a factor
+SturgeonBendingOrig$Position <- as.factor(SturgeonBendingOrig$Position)
+
+# 2) Filter data by dissection condition
+SBVert <- filter(SturgeonBendingOrig, dissection == "column")
+SBNoto <- filter(SturgeonBendingOrig, dissection == "notochord")
+
+# 3) Second moment of area, notochord
+SBNoto$I <- (pi*(SBNoto$diameter/1000/2)^4)/4
+
+# 4) Filter by bending orientation
+SBVertLat <- filter(SBVert, orientation == "Lateral")
+SBVertDVT <- filter(SBVert, orientation == "Dorso")
+
+# 5a) Lateral bending
+SBVertLat$I <- (SBVertLat$height/100*(SBVertLat$base/100)^3)/48
+
+# 5b) Dorsoventral bending
+SBVertDVT$I <- ((SBVertDVT$height/100)^3*SBVertDVT$base/100)/36
+
+# 6) Merge back into a single data frame
+SturgeonBending <- rbind(SBNoto, SBVertLat, SBVertDVT)
+```
+
+# Processing Bending Data - Bending Mechanics
+#################### Section UPDATED 10/26 ####################
+UNITS: 
+  span (`length`) is in cm (divide by 100); 
+  displacements (`MaxBend`, `effExt`) are in mm (divide by 1000); 
+  stiffness (`secantK`, `tangentK`) are in N/mm (multiply by 1000 to get N/m).
+
+STIFFNESS VALUE:
+I wanted to make sure the method we used to calculate bending mechanics did not have a significant effect on the final result. The new UTM code re-extracted values from the raw data using three methods to define bending stiffness K = F/d (N/m). 
+
+All three are calculated so each correction can be reported separately. See `bend_3pt_cycle1_SoftTissue.r` and `torsion_cycle1_SoftTissue.r` in the MaterialTesting folder for more information. Set `K_method` in model settings to pick the one to use in angle calculations further down.
+
+DISPLACEMENT CORRECTION:
+  - "uncorrected": finds MaxLoad and uses the full pin travel (MaxBend) as the deflection
+  - "contact": finds MaxLoad and uses the deflection after the pin touches the specimen (effExt = MaxBend - contactExt)
+  - "tangent": finds the slope of load vs. displacement between 50-95% of MaxLoad (tangentK) and uses it as the stiffness, excluding the pin travel before contact and the toe region at the start of loading
+
+FLEXURAL RIGIDITY EQUATION
+Flexural rigidity (EI) follows from moment and curvature, EI = M/kappa (Hibbeler 2010):
+  - maximum bending moment at midspan in 3-point bending: M = F*L/4 (N·m)
+  - midspan curvature of a simply supported beam with a central load: kappa = 12*d/L^2 (1/m)
+  - so EI = (F*L/4)/(12*d/L^2) = F*L^3/(48*d) = K*L^3/48 (Methods, equation 1)
+  - CORRECTED: the code previously used F*L/d, which results in the wrong units.
+
+Young's modulus E = EI/I (Euler-Bernoulli). 
+The chosen definition is copied into `EI`, `EL`, and `E`.
+```{r, message=FALSE}
+L_m <- SturgeonBending$length/100      # span, cm -> m
+F_N <- SturgeonBending$cycle1MaxLoad   # max load, N
+
+# Stiffness K (N/m) under each definition
+SturgeonBending$K_uncorrected <- F_N/(SturgeonBending$MaxBend/1000)
+SturgeonBending$K_contact     <- F_N/(SturgeonBending$effExt/1000)
+SturgeonBending$K_tangent     <- SturgeonBending$tangentK*1000
+SturgeonBending$K_tangent[SturgeonBending$K_tangent <= 0] <- NA   # not a usable stiffness
+
+for (m in c("uncorrected", "contact", "tangent")) {
+  K <- SturgeonBending[[paste0("K_", m)]]
+  SturgeonBending[[paste0("EI_", m)]] <- K*L_m^3/48   # N·m^2
+  SturgeonBending[[paste0("E_",  m)]] <- SturgeonBending[[paste0("EI_", m)]]/SturgeonBending$I
+}
+
+# Check: the moment/curvature form gives the same EI (uncorrected case)
+d_m <- SturgeonBending$MaxBend/1000
+stopifnot(isTRUE(all.equal((F_N*L_m/4)/(12*d_m/L_m^2), SturgeonBending$EI_uncorrected)))
+
+# Copy the chosen definition into the columns to use for angle calculation
+SturgeonBending$EL <- SturgeonBending[[paste0("K_",  K_method)]]   #stiffness, N/m
+SturgeonBending$EI <- SturgeonBending[[paste0("EI_", K_method)]]
+SturgeonBending$E  <- SturgeonBending[[paste0("E_",  K_method)]]
+
+# Size of the two corrections relative to the uncorrected value 
+# (median, Position 1 - used for angle calculations later)
+pos1 <- subset(SturgeonBending, Position == "Position 1")
+aggregate(cbind(contact = E_contact/E_uncorrected, tangent = E_tangent/E_uncorrected) ~
+            dissection + orientation, data = pos1, FUN = function(x) round(median(x), 2))
+```
+
+# Timoshenko (shear) correction
+#################### Section ADDED 10/25, UPDATED 10/26 ####################
+*Question: Is there a significant effect of shear on the estimation of E?*
+
+The 3-point tests used short spans relative to specimen depth (L/depth of about 4-5 for lateral and 2-4 for dorsoventral bending), so part of the measured deflection is shear rather than pure bending. Ignoring this attributes all of the deflection to bending and may underestimate E. Following Timoshenko beam theory (Timoshenko 1921; EngineersViews), the midspan deflection is:
+
+  d = F*L^3/(48*E*I) + alpha*F*L/(4*G*A)
+
+where A is the cross-sectional area (triangle: b*h/2), G = E/(2*(1+nu)) for an isotropic material and alpha is the shear form factor (6/5 for a rectangle; Cowper 1966). 
+  
+Solving for E with K = F/d:
+
+  E = K * [ L^3/(48*I) + alpha*(1+nu)*L/(2*A) ]
+
+Applied to every stiffness definition, and only to the whole-column dissection (ignored the notochord for the moment since it's more likely closer to pure bending)
+```{r, message=FALSE}
+SturgeonBending$A <- (SturgeonBending$base/100)*(SturgeonBending$height/100)/2 # m^2
+isCol <- SturgeonBending$dissection == "column"
+
+for (m in c("uncorrected", "contact", "tangent")) {
+  K   <- SturgeonBending[[paste0("K_", m)]]
+  E_t <- SturgeonBending[[paste0("E_", m)]]                    
+  E_t[isCol] <- K[isCol]*(L_m[isCol]^3/(48*SturgeonBending$I[isCol]) +
+                          alpha*(1 + nu)*L_m[isCol]/(2*SturgeonBending$A[isCol]))
+  SturgeonBending[[paste0("E_timo_", m)]] <- E_t
+}
+SturgeonBending$E_timo <- SturgeonBending[[paste0("E_timo_", K_method)]]
+
+# Size of the shear correction (column only)
+# (mean, Position 1 - used for angle calculations later)
+SturgeonBending$timo_ratio <- SturgeonBending$E_timo/SturgeonBending$E
+pos1 <- subset(SturgeonBending, Position == "Position 1" & dissection == "column")
+aggregate(timo_ratio ~ orientation + Position, data = pos1,
+          FUN = function(x) round(mean(x), 3))
+
+# Mean Timoshenko-corrected E at Position 1 (MPa), contact vs. tangent stiffness
+aggregate(cbind(E_timo_contact = E_timo_contact/1e6, E_timo_tangent = E_timo_tangent/1e6) ~ orientation,
+          data = pos1, FUN = function(x) round(mean(x, na.rm = TRUE), 3),
+          na.action = na.pass)
+```
+
+##Poisson's Ratio
+I wanted to explore the effects of different Poisson's ratios (nu) on the overall results. Above I used the value for bone (0.3) since the majority of the mechanics (presumably) is because of the bone. This shows that using the ratio estimted for soft tissue doesn't have a huge impact on the final calculation for E.
+```{r, message=FALSE}
+# Sensitivity to Poisson's ratio (cartilage and soft tissue are closer to 0.4-0.5)
+col1 <- subset(SturgeonBending, isCol & Position == "Position 1")
+for (nu_test in c(0.3, 0.4, 0.49)) {
+  r <- with(col1, 1 + 24*alpha*(1 + nu_test)*I/(A*(length/100)^2))
+  cat("nu =", nu_test, " mean E_timo/E at Position 1:",
+      "lateral", round(mean(r[col1$orientation == "Lateral"]), 3),
+      " dorsoventral", round(mean(r[col1$orientation == "Dorso"]), 3), "\n")
+}
+```
+
+##Plot: Shear Correction vs Pure Bending
+```{r}
+# Euler-Bernoulli vs Timoshenko E, whole column only, lateral and dorsoventral
+# Reshape to long format: one row per specimen x position x method
+colBend <- filter(SturgeonBending, dissection == "column")
+
+E_long <- rbind(
+  data.frame(orientation = colBend$orientation, Position = colBend$Position,
+             method = "Euler-Bernoulli", E_val = colBend$E),
+  data.frame(orientation = colBend$orientation, Position = colBend$Position,
+             method = "Timoshenko", E_val = colBend$E_timo))
+E_long$method <- factor(E_long$method, levels = c("Euler-Bernoulli", "Timoshenko"))
+
+# Remove the box if there are fewer than three data points
+# (column Position 8 for lateral, column Position 4 for dorsoventral)
+E_long <- E_long %>%
+  group_by(orientation, method, Position) %>%
+  mutate(n_group   = n(),
+         box_alpha = ifelse(n_group < 3, 0, 1),
+         box_line  = ifelse(n_group < 3, NA, "black")) %>%
+  ungroup()
+
+ELat <- filter(E_long, orientation == "Lateral")
+EDV  <- filter(E_long, orientation == "Dorso")
+
+# Fixed colors so each position is the same shade in both panels
+pos_cols <- setNames(brewer.pal(8, "Blues"), paste("Position", 1:8))
+
+p1 <- ggplot(ELat, aes(x = method, y = E_val/1e6)) +
+  geom_boxplot(aes(alpha = box_alpha, colour = box_line, 
+                   group = interaction(method, Position)),
+               fill = "grey85", outlier.shape = 3, outlier.color = "darkred", 
+               outlier.size = 3, position = position_dodge2(preserve = "single")) +
+  scale_alpha_identity() +
+  scale_colour_identity() +
+  geom_jitter(aes(fill = Position),
+              position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75),
+              shape = 21, colour = "black", stroke = 0.3, size = 2) +
+  scale_fill_manual(values = pos_cols) +
+  xlab(NULL) +
+  ylab("Lateral E (MPa)") +
+  theme_classic() +
+  scale_y_continuous(labels = number_format(accuracy = 0.1)) +
+  theme(text = element_text(size = 12),
+        legend.position = "top",
+        legend.title = element_blank(),
+        legend.spacing.x = unit(0.1, "cm"),
+        legend.spacing.y = unit(0.1, "cm"),
+        legend.key.size = unit(0.25, "cm")) +
+  guides(fill = guide_legend(nrow = 2)) +
+  annotate("text", x = c(1.40, 2.40), y = max(ELat$E_val)/1e6*1.05,
+           label = "n < 3", size = 3.5)
+
+p2 <- ggplot(EDV, aes(x = method, y = E_val/1e6)) +
+  geom_boxplot(aes(alpha = box_alpha, colour = box_line, 
+                   group = interaction(method, Position)),
+               fill = "grey85", outlier.shape = 3, outlier.color = "darkred", 
+               outlier.size = 3, position = position_dodge2(preserve = "single")) +
+  scale_alpha_identity() +
+  scale_colour_identity() +
+  geom_jitter(aes(fill = Position),
+              position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75),
+              shape = 21, colour = "black", stroke = 0.3, size = 2) +
+  scale_fill_manual(values = pos_cols) +
+  xlab("Beam Theory") +
+  ylab("Dorsoventral E (MPa)") +
+  theme_classic() +
+  scale_y_continuous(labels = number_format(accuracy = 0.1)) +
+  theme(text = element_text(size = 12), legend.position = "none") +
+  annotate("text", x = c(1.38, 2.38), y = max(EDV$E_val)/1e6*1.05,
+           label = "n < 3", size = 3.5)
+
+# Align them with cowplot
+ETimo <- plot_grid(p1, p2, ncol = 1, align = "v", axis = "lr", rel_heights = c(1, 0.9))
+ETimo
+#ggsave("EulerVsTimoshenko.png", plot = ETimo, width = 5, height = 6, units = "in")
+```
+
+
+# Supplemental Figures - Updated with new analysis of E
+#################### Section UPDATED 10/26: moduli now shown in MPa ####################
+First, separate data by bending orientation for plotting
+```{r, message=FALSE}
+SBDVT <- filter(SturgeonBending, orientation == "Dorso")
+SBLat <- filter(SturgeonBending, orientation == "Lateral")
+```
+
+Un-comment out the ggsave() line to save the plot in your working directory.
+
+## Dorso-ventral Bending
+New Plots of Youngs modulus (E) and Flexural Rigidity (EI) for dorso-ventral bending showing the raw data points jittered so that you can see the distribution.
+```{r, message=FALSE}
+SBDVT$box_alpha <- ifelse(SBDVT$Position == "Position 4", 0, 1)
+SBDVT$box_line  <- ifelse(SBDVT$Position == "Position 4", NA, "black")
+
+# This will create a variable to remove the box and mean from the plots if there
+# are fewer than three data points. In this case only for notocord Position 4
+SBDVT <- SBDVT %>%
+  group_by(dissection, Position) %>%
+  mutate(n_group   = n(),
+         box_alpha = ifelse(n_group < 3, 0, 1),   
+         box_line  = ifelse(n_group < 3, NA, "black")
+         ) %>%
+  ungroup()
+
+p1 <- ggplot(SBDVT, aes(x = dissection, y = E/1e6)) +
+  geom_boxplot(aes(alpha = box_alpha, colour = box_line,
+                   group = interaction(dissection, Position)), fill = "grey85", 
+                   outlier.shape = 3, outlier.color = "darkred", outlier.size = 3,
+                   position = position_dodge2(preserve = "single")) +
+  scale_alpha_identity() +
+  scale_colour_identity() +
+  geom_jitter(aes(fill = Position),
+    position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75),
+    shape = 21, colour = "black",stroke = 0.3, size = 2) +
+  scale_fill_brewer(palette = "Blues") +
+  xlab(NULL) +
+  ylab("Flexural Modulus (E, MPa)") +
+  theme_classic() +
+  scale_y_continuous(labels = number_format(accuracy = 0.01)) + 
+  theme(text = element_text(size = 12),
+        legend.position = "top",
+        legend.spacing.x = unit(0.1, "cm"),
+        legend.spacing.y = unit(0.1, "cm"),
+        legend.key.size = unit(0.25, "cm"))+
+  annotate("text", x = 1.28, y = max(SBDVT$E, na.rm = TRUE)/1e6*1.05, 
+           label = "n < 3", size = 3.5)
+
+p2 <- ggplot(SBDVT, aes(x = dissection, y = EI)) +
+  geom_boxplot(aes(alpha = box_alpha, colour = box_line, 
+                   group = interaction(dissection, Position)), fill = "grey85", 
+                   outlier.shape = 3, outlier.color = "darkred",outlier.size = 3,
+                   position = position_dodge2(preserve = "single")) +
+  scale_alpha_identity() +
+  scale_colour_identity() +
+  geom_jitter(aes(fill = Position),
+    position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75),
+    shape = 21, colour = "black", stroke = 0.3, size = 2) +
+  scale_fill_brewer(palette = "Blues") +
+  xlab("Dissection Condition") +
+  ylab(expression("Flexural Rigidity (EI, N·m"^2*")")) +
+  theme_classic() +
+  scale_y_continuous(labels = number_format(accuracy = 0.0001)) + 
+  theme(text = element_text(size = 12), legend.position = "none") +
+  annotate("text", x = 1.28, y = max(SBDVT$EI, na.rm = TRUE)*1.05, 
+           label = "n < 3", size = 3.5)
+
+# Align them vertically with cowplot
+DV <- plot_grid(p1, p2, ncol = 1, align = "v", axis = "lr", rel_heights = c(1,0.9))
+DV
+#ggsave("dorsoVentralBending02.png",plot = DV, width = 5, height = 6, units = "in")
+```
+
+## Lateral Bending
+New Plots of Youngs modulus (E) and Flexural Rigidity (EI) for lateral bending showing the 
+raw datapoints jittered so that you can see them
+```{r}
+SBLat$box_alpha <- ifelse(SBLat$Position == "Position 4", 0, 1)
+SBLat$box_line  <- ifelse(SBLat$Position == "Position 4", NA, "black")
+
+# This will create a variable to remove the box and mean from the plots if there
+# are fewer than three data points. In this case for the notocord at Position 8
+SBLat <- SBLat %>%
+  group_by(dissection, Position) %>%
+  mutate(n_group   = n(),
+         box_alpha = ifelse(n_group < 3, 0, 1), 
+         box_line  = ifelse(n_group < 3, NA, "black")
+         ) %>%
+  ungroup()
+
+ann1 <- data.frame(dissection = "column", x = 8, y = max(SBLat$E/1e6, na.rm = TRUE)*1.05, 
+                   label = "n < 3")
+
+p1 <- ggplot(SBLat, aes(x = Position, y = E/1e6)) +
+  geom_boxplot(aes(alpha = box_alpha, colour = box_line),
+               fill = "grey85", position = position_dodge2(preserve = "single"),
+               outlier.shape = 3, outlier.color = "darkred",outlier.size = 3) +
+  scale_alpha_identity() +
+  scale_colour_identity() +
+  geom_jitter(aes(fill = Position),
+    position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75),
+    shape = 21, colour = "black", stroke = 0.3, size = 2) +
+  geom_text(data = ann1, aes(x = x, y = y, label = label), size = 3.5, inherit.aes = FALSE) +
+  scale_fill_brewer(palette = "Blues") +
+  facet_wrap(~ dissection, scales = "free_x", strip.position = "bottom") +
+  xlab(NULL) +
+  ylab("Flexural Modulus (E, MPa)") +
+  theme_classic() +
+  scale_y_continuous(labels = number_format(accuracy = 0.01)) + 
+  theme(text = element_text(size = 12),
+        legend.position = "top",
+        legend.spacing.x = unit(0.1, "cm"),
+        legend.spacing.y = unit(0.01, "cm"),
+        legend.key.size = unit(0.2, "cm"),
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank(),
+        strip.background = element_blank(),
+        strip.placement = "outside") 
+
+ann2 <- data.frame(dissection = "column", x = 8, y = max(SBLat$EI, na.rm = TRUE)*1.05, 
+                   label = "n < 3")
+
+p2 <- ggplot(SBLat, aes(x = Position, y = EI)) +
+  geom_boxplot(aes(alpha = box_alpha, colour = box_line),
+               fill = "grey85", position = position_dodge2(preserve = "single"),
+               outlier.shape = 3, outlier.color = "darkred",outlier.size = 3) +
+  scale_alpha_identity() +
+  scale_colour_identity() +
+  geom_jitter(aes(fill = Position),
+              position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75),
+              shape = 21, colour = "black", stroke = 0.3, size = 2) +
+  geom_text(data = ann2, aes(x = x, y = y, label = label), size = 3.5, inherit.aes = FALSE) +
+  scale_fill_brewer(palette = "Blues") +
+  facet_wrap(~ dissection, scales = "free_x", strip.position = "bottom") +
+  xlab("Dissection Condition") +
+  ylab(expression("Flexural Rigidity (EI, N·m"^2*")")) +
+  theme_classic() +
+  scale_y_continuous(labels = number_format(accuracy = 0.0001)) + 
+  theme(text = element_text(size = 12),
+        legend.position = "none",
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank(),
+        strip.background = element_blank(),
+        strip.placement = "outside")
+
+# Align them vertically with cowplot
+Lat <- plot_grid(p1, p2, ncol = 1, align = "v", axis = "lr", rel_heights = c(1,0.85))
+Lat
+#ggsave("lateralBending02.png",plot = Lat, width = 5, height = 6, units = "in")
+```
+
+## Torsion
+The code below creates a plot showing Torsional modulus (G), Torsional Rigidity (GJ), and Torsional Stiffness (GJ/L) separated by position and dissection condition. 
+
+Updated to include jittered points to match the aesthetic for the bending plots. G is shown in MPa (corrected values are ~10^5 Pa).
+```{r}
+# Make the two plots, but remove legend from the second one
+p2 <- ggplot(SturgeonTorsion, aes(x = dissection, y = GJ)) +
+  geom_boxplot(aes(group = interaction(dissection, Position)), fill = "grey85", 
+               outlier.shape = 3, outlier.color = "darkred", outlier.size = 3, 
+               position = position_dodge2(preserve = "single")) +
+  geom_jitter(aes(fill = Position),
+              position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75),
+              shape = 21, colour = "black", stroke = 0.3, size = 2) +
+  scale_fill_brewer(palette = "Blues") +
+  xlab(NULL) +
+  ylab(expression("Torsional Rigidity (GJ, N·m"^2*")"))+
+  theme_classic() +
+  scale_y_continuous(labels = number_format(accuracy = 0.0001)) + 
+  theme(text = element_text(size = 12),
+        legend.position = "none")   # remove legend
+  
+p1 <- ggplot(SturgeonTorsion, aes(x = dissection, y = G/1e6, fill = Position)) +
+  geom_boxplot(aes(group = interaction(dissection, Position)), fill = "grey85", 
+               outlier.shape = 3, outlier.color = "darkred",outlier.size = 2.5,
+               position = position_dodge2(preserve = "single")) +
+  geom_jitter(aes(fill = Position),
+              position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75),
+              shape = 21, colour = "black", stroke = 0.3, size = 2) +
+  scale_fill_brewer(palette = "Blues") +
+  xlab(NULL) +
+  ylab("Torsional Modulus (G, MPa)") +
+  theme_classic() +
+  scale_y_continuous(labels = number_format(accuracy = 0.0001)) + 
+  theme(text = element_text(size = 12),
+        legend.position = "top")
+
+p3 <- ggplot(SturgeonTorsion, aes(x = dissection, y = GJL, fill = Position)) +
+  geom_boxplot(aes(group = interaction(dissection, Position)), fill = "grey85", 
+               outlier.shape = 3, outlier.color = "darkred",outlier.size = 2.5,
+               position = position_dodge2(preserve = "single")) +
+  geom_jitter(aes(fill = Position),
+              position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75),
+              shape = 21, colour = "black", stroke = 0.3, size = 2) +
+  scale_fill_brewer(palette = "Blues") +
+  xlab("Dissection Condition") +
+  ylab("Torsional Stiffness (GJ/L, Nm)") +
+  theme_classic() +
+  scale_y_continuous(labels = number_format(accuracy = 0.0001)) + 
+  theme(text = element_text(size = 12),
+        legend.position = "none")
+
+# Align them vertically with cowplot
+Tor <- plot_grid(p1, p2, p3, ncol = 1, align = "v", axis = "lr", 
+                 rel_heights = c(1,0.9,0.9))
+Tor
+#ggsave("torsion02.png",plot = Tor, width = 5, height = 8, units = "in")
+```
+
+
+# Summary Statistics
+
+## Summary Statistics Function
+This function creates summary statistics for different groups of data. Please add the function to your workspace by running this chunk before running the "Summary Statistics" section below.
+```{r}
+summarize_by_groups <- function(df, cont_var, group1, group2) {
+  df %>%
+    group_by(across(all_of(c(group1, group2)))) %>%
+    summarise(
+      mean = mean(.data[[cont_var]], na.rm = TRUE),
+      median = median(.data[[cont_var]], na.rm = TRUE),
+      sd = sd(.data[[cont_var]], na.rm = TRUE),
+      n = n(),
+      min = min(.data[[cont_var]], na.rm = TRUE),
+      max = max(.data[[cont_var]], na.rm = TRUE),
+      .groups = "drop"
+    )
+}
+```
+
+## Table 1
+#################### Section UPDATED 10/26 ####################
+This section uses the function above to calculate means, medians, and standard deviations by dissection condition and position. E and G are also given in MPa.
+
+NOTE: Un-comment lines to show values used in supplementary tables
+
+This section also now re-creates Table 1 with the corrected values. Focuses on Position 1, takes mean across specimens, reports values in MPa
+```{r, message=FALSE}
+bendLateral <- filter(SturgeonBending, orientation == "Lateral")
+bendDorso   <- filter(SturgeonBending, orientation == "Dorso")
+
+#summarize_by_groups(bendLateral, "EI", "dissection", "Position")
+#summarize_by_groups(bendLateral, "cycle1MaxLoad", "dissection", "Position")
+#summarize_by_groups(bendLateral, "cycle1Work", "dissection", "Position")
+
+#summarize_by_groups(bendDorso, "EI", "dissection", "Position")
+#summarize_by_groups(bendDorso, "cycle1MaxLoad", "dissection", "Position")
+#summarize_by_groups(bendDorso, "cycle1Work", "dissection", "Position")
+
+#summarize_by_groups(SturgeonTorsion, "GJ", "dissection", "Position")
+#summarize_by_groups(SturgeonTorsion, "GJL", "dissection", "Position")
+#summarize_by_groups(SturgeonTorsion, "cycle1MaxLoad", "dissection", "Position")
+
+ELat_Sum      <- summarize_by_groups(bendLateral, "E", "dissection", "Position")
+ELat_timo_Sum <- summarize_by_groups(bendLateral, "E_timo", "dissection", "Position")
+E_DV_Sum      <- summarize_by_groups(bendDorso, "E", "dissection", "Position")
+E_DV_timo_Sum <- summarize_by_groups(bendDorso, "E_timo", "dissection", "Position")
+G_Sum <- summarize_by_groups(SturgeonTorsion, "G", "dissection", "Position")
+
+for (nm in c("ELat_Sum", "ELat_timo_Sum", "E_DV_Sum", "E_DV_timo_Sum", "G_Sum")) {
+  x <- get(nm); x$mean.MPa <- x$mean/1e6; assign(nm, x)
+}
+
+# Recreate Table 1
+Table1 <- data.frame(
+  measurement = c("Lateral bending (E)", "Lateral bending (E)", "Dorsoventral bending (E)",
+                  "Dorsoventral bending (E)", "Torsion (G)", "Torsion (G)"),
+  dissection  = rep(c("notochord", "column"), 3),
+  EulerBernoulli_MPa = c(
+    ELat_Sum$mean.MPa[ELat_Sum$dissection == "notochord" & ELat_Sum$Position == "Position 1"],
+    ELat_Sum$mean.MPa[ELat_Sum$dissection == "column"    & ELat_Sum$Position == "Position 1"],
+    E_DV_Sum$mean.MPa[E_DV_Sum$dissection == "notochord" & E_DV_Sum$Position == "Position 1"],
+    E_DV_Sum$mean.MPa[E_DV_Sum$dissection == "column"    & E_DV_Sum$Position == "Position 1"],
+    G_Sum$mean.MPa[G_Sum$dissection == "notochord" & G_Sum$Position == "1"],
+    G_Sum$mean.MPa[G_Sum$dissection == "column"    & G_Sum$Position == "1"]),
+  Timoshenko_MPa = c(NA,
+    ELat_timo_Sum$mean.MPa[ELat_timo_Sum$dissection == "column" & ELat_timo_Sum$Position == "Position 1"],
+    NA,
+    E_DV_timo_Sum$mean.MPa[E_DV_timo_Sum$dissection == "column" & E_DV_timo_Sum$Position == "Position 1"],
+    NA, NA))
+Table1[, 3:4] <- signif(Table1[, 3:4], 3)
+Table1
+```
+
+
+
+# Range of Motion Estimates for Extinct Taxa
+#################### Section ADDED 10/25, UPDATED 10/26 ####################
+This section supplements the Excel workflow (Taxaformobilityestimates.xlsx). It has three parts:
+
+1. Taxon measurements.
+2. The original column-only beam model (ignores surrounding soft tissue)
+3. The revised model: takes into account the surrounding soft tissue, moves bending axis about the notochord instead ot the middle of the oval.
+
+## 1) Taxon measurements
+Extended Data Table 4: base, height, neck length across centra, intercentral span (used as notochord diameter)
+Extended Data Table 1: number of neck vertebrae, oval fitted around the posterior skull 
+Supplementary Fig. 3: skull height 'a' and width 'b'
+
+CHECKS before final use:
+- Taxaformobilityestimates.xlsx used base = 2.26, height = 2.521 cm for Tiktaalik; Extended Data Table 4 reports 2.55 and 3.97 cm. <- *Dana confirmed 2.55 and 3.97 on 10/29*
+- Measured against the 1 cm scale bars in Extended Data Fig. 2, Acanthostega vertebra is ~1.6x shorter (height) and ~1.8x narrower than Extended Data Table 4, and Tiktaalik ~1.3x; the other taxa agree within ~10-20%. Assuming the table measurements come from a different area than the diagram. <- *Dana confirmed below*
+- Extended Data Fig. 2 caption states 1 mm scale bars; they should be 1 cm.
+
+Acanthostega Updated Measurements
+- Base = 1.57 cm
+- Height = 3.56 cm
+```{r}
+taxa <- data.frame(
+  Taxon     = c("Eusthenopteron foordi", "Tiktaalik roseae", "Acanthostega gunnari",
+                "Greererpeton burkemorani", "Whatcheeria deltae", "Trimerorhachis insignis"),
+  base_cm   = c(2.55, 2.55, 1.57, 3.44, 4.87, 1.56),
+  height_cm = c(4.34, 3.97, 3.56, 4.40, 8.09, 3.11),
+  length_cm = c(3.69, 4.73, 3.57, 4.44, 19.54, 2.81),
+  noto_cm   = c(1.40, 1.65, 1.53, 1.13, 1.18, 0.96),
+  n_vert    = c(5, 4, 5, 4, 7, 3),  #
+  musc_a_cm = c(14.06, 16.28, 11.89, 13.51, 19.49, 12.67),   # skull width  (Supp. Fig. 3 'b')
+  musc_b_cm = c(13.71, 4.15, 5.69, 6.31, 18.98, 6.84)        # skull height (Supp. Fig. 3 'a')
+)
+
+# Geometry in SI units (triangle model of the column, as in the paper)
+taxa$b <- taxa$base_cm/100
+taxa$h <- taxa$height_cm/100
+taxa$L <- taxa$length_cm/100
+taxa$D <- taxa$noto_cm/100
+taxa$A_col  <- taxa$b*taxa$h/2
+taxa$I_lat  <- taxa$h*taxa$b^3/48                                 # eq. 3
+taxa$I_dv   <- taxa$h^3*taxa$b/36                                 # eq. 4
+taxa$J_col  <- (taxa$b*taxa$h/144)*(3*taxa$b^2 + 4*taxa$h^2)      # eq. 7
+taxa$I_noto <- pi*(taxa$D/2)^4/4
+taxa$J_noto <- (pi/2)*(taxa$D/2)^4
+
+```
+
+
+## 2) Original column-only model, with corrected E
+The paper estimated bending using the cantilever beam equation:
+    del = F*L^3/(3*E*I) (eq. 8), 
+    angle = atan(del/L) (eqs. 9-10)
+
+  under the maximum muscle force:
+    F = muscle stress x half the skull oval
+
+The paper estimated Torque for 5 degrees of rotation using: 
+    T = G*J*theta/L (eq. 11).
+
+With the published moduli (1.82 GPa lateral, 1.35 GPa dorsoventral) and 300 kPa, this section reproduces Extended Data Table 2 for every taxon except Trimerorhachis, whose published value used rectangle formulae about an edge (bh^3/3) rather than the triangle. In this model, the column alone puts essentially no limit on motion under this muscle force.
+
+That said, we are missing a bunch of things here which we address in the next section
+```{r}
+# Sturgeon material properties at the anterior-most position (bending Position 1, torsion section 1)
+colLat  <- subset(SturgeonBending, dissection == "column"    
+                  & orientation == "Lateral" & Position == "Position 1")
+colDV   <- subset(SturgeonBending, dissection == "column"    
+                  & orientation == "Dorso"   & Position == "Position 1")
+notoLat <- subset(SturgeonBending, dissection == "notochord" 
+                  & orientation == "Lateral" & Position == "Position 1")
+notoDV  <- subset(SturgeonBending, dissection == "notochord" 
+                  & orientation == "Dorso"   & Position == "Position 1")
+colTor  <- subset(SturgeonTorsion, dissection == "column"    & Position == "1")
+notoTor <- subset(SturgeonTorsion, dissection == "notochord" & Position == "1")
+
+E_pub_lat <- 1.82e9  
+E_pub_dv  <- 1.3486e9
+E_cor_lat <- mean(colLat$E_timo, na.rm = TRUE)
+E_cor_dv  <- mean(colDV$E_timo,  na.rm = TRUE)
+G_col     <- mean(colTor$G, na.rm = TRUE)
+G_noto    <- mean(notoTor$G, na.rm = TRUE)
+
+colonly <- data.frame()
+for (i in 1:nrow(taxa)) {
+  L <- taxa$L[i]
+  A_oval_orig <- pi*(taxa$musc_a_cm[i]/100)*(taxa$musc_b_cm[i]/100)     # as published
+  F_pub <- 300000*(A_oval_orig/2)                                       # as published
+  A_oval_corr <- pi*(taxa$musc_a_cm[i]/2/100)*(taxa$musc_b_cm[i]/2/100) # corrected
+  F_cen <- P_central*(A_oval_corr/2)                                    # corrected
+  th5 <- 5*pi/180
+  colonly <- rbind(colonly, data.frame(
+    Taxon = taxa$Taxon[i],
+    pub_lateral_deg  = atan((F_pub*L^3/(3*E_pub_lat*taxa$I_lat[i]))/L)*180/pi,
+    pub_dorsal_deg   = atan((F_pub*L^3/(3*E_pub_dv *taxa$I_dv[i] ))/L)*180/pi,
+    corr_lateral_deg = atan((F_cen*L^3/(3*E_cor_lat*taxa$I_lat[i]))/L)*180/pi,
+    corr_dorsal_deg  = atan((F_cen*L^3/(3*E_cor_dv *taxa$I_dv[i] ))/L)*180/pi,
+    torque5_col_Nm   = G_col*taxa$J_col[i]*th5/L,
+    torque5_noto_Nm  = G_noto*taxa$J_noto[i]*th5/L))
+}
+colonly$published_lateral <- c(8.5, 5.5, 2.75, 2, 32, 1)      # Extended Data Table 2
+colonly$published_dorsal  <- c(3, 2.25, 0.6, 1.4, 12, 0.25)
+colonly$published_torque5 <- c(314, 200, 485, 456, 746, 319)  # Extended Data Table 1
+colonly[, -1] <- signif(colonly[, -1], 3)
+colonly
+```
+
+## 3) Revised model: Soft tissue
+**Column.** In this model, the anterior views in Extended Data Fig. 2 are treated as a cross-sectional slice (bone area, notochord, and second moments of bone about center of the notochord). The lateral views tell us how continuous the bone is along the neck at each height (continuity; joint fraction = 1 - continuity). Rigid bone segments and soft joints act in series along the neck, so each horizontal layer of bone contributes stiffness in proportion to 1/(joint fraction at that height):
+
+S = sum over the slice of [ distance from notochord axis^2 * dA / joint fraction ]   
+  (S_lat, S_dv in ExtinctTaxa_SectionGeometry.csv)
+
+The sturgeon is treated the same way (idealized slice from Extended Data Fig. 1D scaled to the tested Position 1 columns; continuity from Fig. 1a), which calibrates an effective modulus for the joint tissue against the measured column stiffness:
+
+  E_joint = (EI_column_measured - EI_notochord) / S_sturgeon
+  fossil EI_column = E_noto*pi*(D^4/64) + E_joint*S_fossil
+
+**Soft tissue.** Muscle and skin around the column add stiffness (both are continuous along the neck). We got measured shares of whole-body stiffness from the literature. The hagfish notochord provides ~75% of body EI (Long et al. 2002) and the bony-fish vertebral column ~17-29% (abdomen) and 8-64% (tail) (Naughton et al. 2021, Fig. 5). The neck cross-section is the oval fitted around the posterior skull (Supplementary Fig. 3), with soft tissue = oval minus the column envelope (bone + notochord), modulus E_soft.
+
+**Bending axis.** The notochord is treated as lying on the neutral axis. The column is placed so that its neural spine tip reaches the dorsal surface of the oval, which puts the notochord axis at (top of oval - spine height above the notochord). All second moments are taken about that axis using the parallel-axis theorem (Hibbeler 2010). Lateral bending is symmetric about the midline.
+
+**Range of motion.** The neck muscles are modelled as a straight line from the notochord at the base of the neck to the skull, which bends the neck with a moment (see "Model equations" below). Angles above ~10 degrees are flagged because linear beam theory assumes small deflections. The percentage of the available muscle force needed for 5 degrees is also reported; it stays within the small-deflection range even when the angles do not.
+
+### Model equations
+#################### Section ADDED 11/23 ####################
+Each step of the neck model is written as its own small function, so every equation can be read on its own. The last function, `neck_mobility()`, runs all the steps for one taxon and one combination of settings. The sections below then loop through every combination of settings and call `neck_mobility()` each time.
+
+All lengths are in meters, areas in m^2, second moments in m^4, moduli in Pa and forces in N. Values read from ExtinctTaxa_SectionGeometry.csv are in cm, cm^2 or cm^4, so they are converted inside the functions (x 1e-2, 1e-4 or 1e-8).
+```{r}
+# --- 1) Neck cross-section: the oval fitted around the posterior skull (Supp. Fig. 3) ---
+# Returns the vertical (sv) and lateral (sl) semi-axes in m.
+# If a and b are full skull height and width (oval_full = TRUE), the semi-axes are half of them.
+oval_semi_axes <- function(skull_height_cm, skull_width_cm, oval_full) {
+  scale <- ifelse(oval_full, 0.5, 1)
+  list(sv = skull_height_cm/100*scale,
+       sl = skull_width_cm/100*scale)
+}
+
+# --- 2) Height of the notochord (the bending axis) above the cener of the oval ---
+# The column is placed so its neural spine tip touches the top of the oval.
+notochord_height <- function(sv, top_above_noto_cm) {
+  sv - top_above_noto_cm/100
+}
+
+# --- 3) Effective modulus of the joint tissue, calibrated on the sturgeon ---
+# Measured sturgeon column EI minus its notochord, divided by the sturgeon's S value.
+joint_modulus <- function(EI_column_sturgeon, E_noto, I_noto_sturgeon, S_sturgeon_cm4) {
+  (EI_column_sturgeon - E_noto*I_noto_sturgeon)/(S_sturgeon_cm4*1e-8)
+}
+
+# --- 4) Flexural rigidity of a fossil vertebral column ---
+# Notochord (circle) + joint tissue weighted by the bone continuity (S, from ED Fig. 2)
+column_EI <- function(E_noto, D, E_joint, S_cm4) {
+  E_noto*pi*D^4/64 + E_joint*S_cm4*1e-8
+}
+
+# --- 5) Flexural rigidity of the whole neck = column + soft tissue around it ---
+# Soft tissue = the oval minus the column (bone + notochord), all about the notochord axis.
+neck_EI_lateral <- function(EI_column, E_soft, sv, sl, I_bone_lat_cm4, D) {
+  I_oval   <- pi*sv*sl^3/4
+  I_column <- I_bone_lat_cm4*1e-8 + pi*D^4/64
+  EI_column + E_soft*(I_oval - I_column)
+}
+neck_EI_dorsal <- function(EI_column, E_soft, sv, sl, y_ax, I_bone_dv_cm4, D) {
+  I_oval   <- pi*sv^3*sl/4 + pi*sv*sl*y_ax^2    # parallel-axis theorem: oval about notochord
+  I_column <- I_bone_dv_cm4*1e-8 + pi*D^4/64
+  EI_column + E_soft*(I_oval - I_column)
+}
+
+# --- 6) Muscle area for each bending direction ---
+# Lateral flexion: one lateral half of the oval, minus that side's half of the column.
+muscle_area_lateral <- function(sv, sl, A_column) {
+  max(pi*sv*sl/2 - A_column/2, 0)
+}
+
+# Extension: the part of the oval ABOVE the notochord, minus the column above it.
+# Area of an ellipse above a horizontal line at height y_ax from its center, with 
+#   t = y_ax/sv:
+#   A_above = sv*sl*(pi/2 - asin(t) - t*sqrt(1 - t^2))
+muscle_area_dorsal <- function(sv, sl, y_ax, A_column_above) {
+  t <- max(min(y_ax/sv, 1), -1)
+  A_above <- sv*sl*(pi/2 - asin(t) - t*sqrt(1 - t^2))
+  max(A_above - A_column_above, 0)
+}
+
+# --- 7) Moment arm: distance from the bending axis to the centroid of the muscle area ---
+moment_arm_lateral <- function(sl) {
+  4*sl/(3*pi)                              # centroid of a half ellipse
+}
+moment_arm_dorsal <- function(sv, y_ax) {
+  t <- max(min(y_ax/sv, 1), -1)
+  y_bar <- if (t < 1) sv*(2/3)*(1 - t^2)^1.5/(acos(t) - t*sqrt(1 - t^2)) else sv
+  y_bar - y_ax                             # centroid of the segment above the axis
+}
+
+# --- 8) Head rotation from the muscle line of action ---
+# Muscle runs from the notochord at the base of the neck (origin) to the skull (insertion),
+# a distance c from the notochord axis, so it pulls at phi = atan(c/L) to the neck.
+# Its bending moment rises from 0 at the base to F*c*cos(phi) at the skull, so the head
+# rotates by theta = F*c*cos(phi)*L/(2*EI) (radians). Returns radians per newton.
+rotation_per_newton <- function(c, L, EI) {
+  phi <- atan(c/L)
+  c*cos(phi)*L/(2*EI)
+}
+
+# --- 9) The paper's original loading, for comparison ---
+# Sideways push F on the end of a cantilever of length L (eq. 8), 
+# angle = atan(deflection/L)
+push_angle_deg <- function(F, L, E, I) {
+  deflection <- F*L^3/(3*E*I)
+  atan(deflection/L)*180/pi
+}
+
+# --- 10) Run every step for one taxon and one combination of settings ---
+neck_mobility <- function(taxon, E_soft, musc_frac, pressure, E_noto, E_joint, oval_full) {
+  g  <- geo[geo$Taxon == taxon, ]                      # section geometry (ED Fig. 2)
+  tx <- taxa[taxa$Taxon == taxon, ]                    # neck length and skull oval
+  L  <- tx$L
+  D  <- g$D_noto_cm/100                                # notochord diameter, m
+
+  # neck cross-section and bending axis
+  oval <- oval_semi_axes(tx$musc_b_cm, tx$musc_a_cm, oval_full)
+  sv   <- oval$sv
+  sl   <- oval$sl
+  y_ax <- notochord_height(sv, g$top_above_noto_cm)
+
+  # stiffness: column, then whole neck
+  EIcol_lat  <- column_EI(E_noto, D, E_joint[["Lateral"]], g$S_lat_cm4)
+  EIcol_dv   <- column_EI(E_noto, D, E_joint[["Dorso"]],   g$S_dv_cm4)
+  EIneck_lat <- neck_EI_lateral(EIcol_lat, E_soft, sv, sl, g$I_bone_lat_cm4, D)
+  EIneck_dv  <- neck_EI_dorsal(EIcol_dv,  E_soft, sv, sl, y_ax, g$I_bone_dv_cm4, D)
+
+  # muscle force = muscle stress x fraction of the muscle area
+  A_column       <- (g$A_bone_cm2 + g$A_noto_cm2)*1e-4
+  A_column_above <- (g$A_bone_above_noto_cm2 + g$A_noto_cm2/2)*1e-4
+  F_lat <- pressure*musc_frac*muscle_area_lateral(sv, sl, A_column)
+  F_dv  <- pressure*musc_frac*muscle_area_dorsal(sv, sl, y_ax, A_column_above)
+
+  # where the muscle inserts on the skull (insertion_at, Model settings)
+  c_lat <- if (insertion_at == "rim") sl        else moment_arm_lateral(sl)
+  c_dv  <- if (insertion_at == "rim") sv - y_ax else moment_arm_dorsal(sv, y_ax)
+
+  # head rotation
+  rot_lat <- rotation_per_newton(c_lat, L, EIneck_lat)
+  rot_dv  <- rotation_per_newton(c_dv,  L, EIneck_dv)
+  lat_deg <- F_lat*rot_lat*180/pi
+  dv_deg  <- F_dv *rot_dv *180/pi
+  th5     <- 5*pi/180
+
+  data.frame(
+    Taxon = taxon,
+    column_fits = (y_ax - g$noto_above_bottom_cm/100) >= -sv,   # column bottom inside the oval?
+    muscle_force_lat_N = F_lat, muscle_force_dv_N = F_dv,
+    phi_lat_deg = atan(c_lat/L)*180/pi, phi_dv_deg = atan(c_dv/L)*180/pi,
+    col_share_lat = EIcol_lat/EIneck_lat, col_share_dv = EIcol_dv/EIneck_dv,
+    lateral_deg = lat_deg, dorsal_deg = dv_deg,
+    pct_muscle_5deg_lat = 100*(th5/rot_lat)/F_lat,              # % of muscle force for 5 deg
+    pct_muscle_5deg_dv  = 100*(th5/rot_dv )/F_dv,
+    beyond_small_deflection = lat_deg > 10 | dv_deg > 10)
+}
+```
+
+### Running the model for every combination of settings
+Start with the sturgeon calibration (the notochord modulus and the joint-tissue modulus). 
+Then make table with one row for every combination of taxon, muscle stress, muscle fraction, soft-tissue modulus and oval reading, and `neck_mobility()` is run once for each row.
+```{r}
+geo    <- SectionGeo[!grepl("sturgeon", SectionGeo$Taxon), ]
+st_geo <- SectionGeo[ grepl("sturgeon", SectionGeo$Taxon), ]
+
+# Notochord modulus (Model settings)
+d_st      <- mean(notoLat$diameter, na.rm = TRUE)/1000      # tested notochord diameter, m
+I_noto_st <- pi*d_st^4/64
+E_noto_mean <- if (noto_source == "hagfish") E_noto_hagfish else mean(c(notoDV$E, notoLat$E), na.rm = TRUE)
+
+# Joint-tissue modulus from the sturgeon (Position 1, Timoshenko E set by K_method)
+E_joint <- c(
+  Lateral = joint_modulus(mean(colLat$E_timo*colLat$I, na.rm = TRUE), E_noto_mean, I_noto_st, st_geo$S_lat_cm4),
+  Dorso   = joint_modulus(mean(colDV$E_timo*colDV$I,   na.rm = TRUE), E_noto_mean, I_noto_st, st_geo$S_dv_cm4))
+
+# Every combination of settings (one row each)
+settings <- expand.grid(Taxon = geo$Taxon, pressure = pressures, musc_frac = musc_fracs,
+                        E_soft = E_soft_vals, oval = names(oval_readings),
+                        stringsAsFactors = FALSE)
+
+# Run the model for each row
+neck_results <- data.frame()
+for (k in 1:nrow(settings)) {
+  s   <- settings[k, ]
+  out <- neck_mobility(s$Taxon, s$E_soft, s$musc_frac, s$pressure,
+                       E_noto_mean, E_joint, oval_readings[[s$oval]])
+  neck_results <- rbind(neck_results,
+                        data.frame(oval = s$oval, E_soft_MPa = s$E_soft/1e6,
+                                   musc_frac = round(s$musc_frac, 3), 
+                                   pressure_kPa = s$pressure/1000, out))
+}
+
+# Central settings (see Model settings)
+central <- subset(neck_results, E_soft_MPa == E_soft_central/1e6 &
+                    musc_frac == round(musc_central, 3) &
+                    pressure_kPa == P_central/1000)
+central_table <- central[, c("Taxon", "muscle_force_lat_N", "muscle_force_dv_N",
+                             "col_share_lat", "col_share_dv",
+                             "lateral_deg", "dorsal_deg",
+                             "pct_muscle_5deg_lat", "pct_muscle_5deg_dv")]
+central_table[, -1] <- signif(central_table[, -1], 3)
+central_table
+
+
+# Max settings (originally chosen to represent in published figures)
+P_max    <- max(pressures)
+musc_max <- max(musc_fracs)
+maxData <- subset(neck_results, E_soft_MPa == E_soft_central/1e6 &
+                    musc_frac == round(musc_max, 3) &
+                    pressure_kPa == P_max/1000)
+max_table <- maxData[, c("Taxon", "muscle_force_lat_N", "muscle_force_dv_N",
+                         "col_share_lat", "col_share_dv",
+                         "lateral_deg", "dorsal_deg",
+                         "pct_muscle_5deg_lat", "pct_muscle_5deg_dv")]
+max_table[, -1] <- signif(max_table[, -1], 3)
+max_table
+
+# Full range across E_soft, muscle fraction, and muscle stress
+range_table <- aggregate(cbind(lateral_deg, dorsal_deg) ~ oval + Taxon, data = neck_results,
+                         FUN = function(x) paste(signif(min(x), 2), "-", signif(max(x), 2)))
+range_table
+```
+
+
+## 4) Sensitivity of the range-of-motion estimates
+#################### Section ADDED 10/26 ####################
+Every uncertain input is varied across its full range (a full factorial of all combinations), so the figures below show both one-at-a-time sensitivity and the overall spread:
+
+- muscle stress (`pressures`)
+- fraction of the half-oval that is head-moving muscle (`musc_fracs`)
+- how E is calculated: stiffness definition ("uncorrected", "contact", "tangent") x beam theory (Euler-Bernoulli, Timoshenko)
+- soft-tissue modulus (`E_soft_vals`)
+- notochord modulus (measured sturgeon vs. hagfish)
+
+For the one-at-a-time plots, all other inputs are held at the central values in Model settings (full-dimension ovals). The dashed line at 10 degrees marks roughly where linear beam theory stops being reliable.
+```{r}
+# --- Full factorial of model settings ---
+# Same as the main model (section 3), but also varying how E is calculated and the
+# notochord modulus. For each combination, the sturgeon calibration is redone with that E.
+grid_settings <- expand.grid(Taxon = geo$Taxon, pressure = pressures, musc_frac = musc_fracs,
+                             E_soft = E_soft_vals, oval = names(oval_readings),
+                             noto = c("measured", "hagfish"),
+                             beam = c("Euler-Bernoulli", "Timoshenko"),
+                             E_method = c("uncorrected", "contact", "tangent"),
+                             stringsAsFactors = FALSE)
+
+grid_results <- data.frame()
+for (k in 1:nrow(grid_settings)) {
+  s <- grid_settings[k, ]
+
+  # sturgeon column modulus and notochord modulus for this combination
+  E_col_name <- ifelse(s$beam == "Timoshenko", paste0("E_timo_", s$E_method), 
+                       paste0("E_", s$E_method))
+  E_noto_k <- if (s$noto == "hagfish") E_noto_hagfish else
+                mean(c(notoLat[[paste0("E_", s$E_method)]], 
+                       notoDV[[paste0("E_", s$E_method)]]), na.rm = TRUE)
+  E_joint_k <- c(
+    Lateral = joint_modulus(mean(colLat[[E_col_name]]*colLat$I, na.rm = TRUE), 
+                            E_noto_k, I_noto_st, st_geo$S_lat_cm4),
+    Dorso   = joint_modulus(mean(colDV[[E_col_name]]*colDV$I, na.rm = TRUE), 
+                            E_noto_k, I_noto_st, st_geo$S_dv_cm4))
+
+  out <- neck_mobility(s$Taxon, s$E_soft, s$musc_frac, s$pressure,
+                       E_noto_k, E_joint_k, oval_readings[[s$oval]])
+  grid_results <- rbind(grid_results,
+                        data.frame(E_method = paste(s$beam, s$E_method, sep = ", "), 
+                                   noto = s$noto, oval = s$oval, 
+                                   E_soft_MPa = s$E_soft/1e6,
+                                   musc_frac = round(s$musc_frac, 3), 
+                                   pressure_kPa = s$pressure/1000, out))
+}
+
+# Short taxon labels, in the order of Fig. 1
+taxon_order <- c("Eusthenopteron foordi", "Tiktaalik roseae", "Acanthostega gunnari",
+                 "Whatcheeria deltae", "Greererpeton burkemorani", "Trimerorhachis insignis")
+taxon_short <- c("Eusthenopteron", "Tiktaalik", "Acanthostega",
+                 "Whatcheeria", "Greererpeton", "Trimerorhachis")
+grid_results$TaxonShort <- factor(taxon_short[match(grid_results$Taxon, taxon_order)], 
+                                  levels = taxon_short)
+
+# Central values (Model settings)
+central_E_method <- paste("Timoshenko", K_method, sep = ", ")
+cen <- with(grid_results, E_method == central_E_method & 
+                          noto == noto_source & oval == names(oval_readings)[1] &
+                          E_soft_MPa == E_soft_central/1e6 & 
+                          musc_frac == round(musc_central, 3) &
+                          pressure_kPa == P_central/1000)
+```
+
+### One-at-a-time sensitivity
+```{r, fig.width = 8, fig.height = 13}
+# For each factor, keep rows where every OTHER factor is at its central value
+factors <- list(
+  "Muscle stress\n(kPa)"           = "pressure_kPa",
+  "Muscle fraction\nof half-oval"  = "musc_frac",
+  "How E is\ncalculated"           = "E_method",
+  "Soft-tissue\nmodulus (MPa)"     = "E_soft_MPa",
+  "Notochord\nmodulus"             = "noto")
+central_vals <- list(pressure_kPa = P_central/1000, musc_frac = round(musc_central, 3),
+                     E_method = central_E_method, E_soft_MPa = E_soft_central/1e6,
+                     noto = noto_source, oval = names(oval_readings)[1])
+
+sens_plots <- list()
+for (f in names(factors)) {
+  col_f <- factors[[f]]
+  keep <- rep(TRUE, nrow(grid_results))
+  for (other in setdiff(names(central_vals), col_f)) {
+    # compare numbers with a tolerance, text exactly
+    if (is.numeric(grid_results[[other]])) {
+      keep <- keep & abs(grid_results[[other]] - central_vals[[other]]) < 1e-6
+    } else {
+      keep <- keep & grid_results[[other]] == central_vals[[other]]
+    }
+  }
+  d <- grid_results[keep, ]
+  if (nrow(d) == 0) {
+    message("No rows for '", gsub("\n", " ", f), "': check that its central value is one of its levels")
+    next
+  }
+  d_long <- rbind(
+    data.frame(TaxonShort = d$TaxonShort, level = as.character(d[[col_f]]),
+               direction = "Lateral flexion", angle = d$lateral_deg),
+    data.frame(TaxonShort = d$TaxonShort, level = as.character(d[[col_f]]),
+               direction = "Extension", angle = d$dorsal_deg))
+  d_long$direction <- factor(d_long$direction, levels = c("Lateral flexion", "Extension"))
+  n_lev <- length(unique(d_long$level))
+  pal <- if (n_lev <= 3) brewer.pal(3, "Set1")[1:n_lev] else brewer.pal(max(n_lev, 3), "Paired")[1:n_lev]
+
+  sens_plots[[f]] <- ggplot(d_long, aes(x = TaxonShort, y = angle, colour = level)) +
+    geom_hline(yintercept = 10, linetype = "dashed", colour = "grey60") +
+    geom_line(aes(group = TaxonShort), colour = "grey75", linewidth = 0.8) +
+    geom_point(size = 2.2, alpha = 0.9) +
+    scale_colour_manual(values = pal, name = f) +
+    facet_wrap(~ direction) +
+    xlab(NULL) + ylab("Angle (degrees)") +
+    theme_classic() +
+    theme(text = element_text(size = 11),
+          axis.text.x = element_text(angle = 35, hjust = 1, face = "italic"),
+          legend.position = "right",
+          legend.key.size = unit(0.35, "cm"),
+          strip.background = element_blank())
+}
+Sens <- plot_grid(plotlist = sens_plots, ncol = 1, align = "v", axis = "lr")
+Sens
+#ggsave("ROM_sensitivity.png", plot = Sens, width = 8.5, height = 13, units = "in")
+```
+
+### Published values vs. revised ranges
+Revised model only (column + soft tissue, full-dimension ovals), with E calculated by the chosen method (`K_method` + Timoshenko) and the chosen notochord modulus. The bar for each taxon spans every combination of muscle stress, muscle fraction, and soft-tissue modulus; points mark the central settings. Published values are from Extended Data Table 2.
+```{r, fig.width = 8, fig.height = 4.5}
+grid_rev <- subset(neck_results, oval == names(oval_readings)[1])
+grid_rev$TaxonShort <- factor(taxon_short[match(grid_rev$Taxon, taxon_order)], 
+                              levels = taxon_short)
+pub <- data.frame(TaxonShort = factor(taxon_short, levels = taxon_short),
+                  "Lateral flexion" = c(8.5, 5.5, 2.75, 32, 2, 1),
+                  "Extension"       = c(3, 2.25, 0.6, 12, 1.4, 0.25), 
+                  check.names = FALSE)
+
+rng <- rbind(
+  data.frame(direction = "Lateral flexion",
+             aggregate(lateral_deg ~ TaxonShort, data = grid_rev, FUN = min),
+             hi = aggregate(lateral_deg ~ TaxonShort, data = grid_rev, FUN = max)$lateral_deg),
+  data.frame(direction = "Extension",
+             setNames(aggregate(dorsal_deg ~ TaxonShort, data = grid_rev, FUN = min), 
+                      c("TaxonShort", "lateral_deg")),
+             hi = aggregate(dorsal_deg ~ TaxonShort, data = grid_rev, FUN = max)$dorsal_deg))
+names(rng)[names(rng) == "lateral_deg"] <- "lo"
+
+cen_pts <- subset(grid_rev,
+                    E_soft_MPa == E_soft_central/1e6 & musc_frac == round(musc_central, 3) &
+                    pressure_kPa == P_central/1000)
+cen_long <- rbind(
+  data.frame(TaxonShort = cen_pts$TaxonShort, oval = cen_pts$oval, 
+             direction = "Lateral flexion", angle = cen_pts$lateral_deg),
+  data.frame(TaxonShort = cen_pts$TaxonShort, oval = cen_pts$oval, 
+             direction = "Extension",       angle = cen_pts$dorsal_deg))
+
+pub_long <- rbind(
+  data.frame(TaxonShort = pub$TaxonShort, direction = "Lateral flexion", 
+             angle = pub$`Lateral flexion`),
+  data.frame(TaxonShort = pub$TaxonShort, direction = "Extension",       
+             angle = pub$Extension))
+
+for (nm in c("rng", "cen_long", "pub_long")) {
+  x <- get(nm); x$direction <- factor(x$direction, levels = c("Lateral flexion", "Extension"));
+  assign(nm, x)
+}
+cen_long$series <- "Revised, central settings"
+
+# Maximum muscle force: largest muscle fraction and muscle stress, other settings central
+max_pts <- subset(grid_rev, E_soft_MPa == E_soft_central/1e6 &
+                    musc_frac == round(max(musc_fracs), 3) & 
+                    pressure_kPa == max(pressures)/1000)
+max_long <- rbind(
+  data.frame(TaxonShort = max_pts$TaxonShort, direction = "Lateral flexion", 
+             angle = max_pts$lateral_deg),
+  data.frame(TaxonShort = max_pts$TaxonShort, direction = "Extension",       
+             angle = max_pts$dorsal_deg))
+max_long$direction <- factor(max_long$direction, 
+                             levels = c("Lateral flexion", "Extension"))
+max_long$series <- paste0("Revised, max muscle (", round(max(musc_fracs), 2), 
+                          " of muscle area, ", max(pressures)/1000, " kPa)")
+pub_long$series <- "Published (ED Table 2)"
+
+PubVsNew <- ggplot() +
+  geom_hline(yintercept = 10, linetype = "dashed", colour = "grey60") +
+  geom_linerange(data = rng, aes(x = TaxonShort, ymin = lo, ymax = hi),
+                 colour = "#9ecae1", linewidth = 5) +
+  geom_point(data = cen_long, aes(x = TaxonShort, y = angle, shape = series, 
+                                  colour = series), size = 2.5, stroke = 1) +
+  geom_point(data = max_long, aes(x = TaxonShort, y = angle, shape = series, 
+                                  colour = series), size = 2.5) +
+  geom_point(data = pub_long, aes(x = TaxonShort, y = angle, shape = series, 
+                                  colour = series),fill = "#d94801", size = 3) +
+  scale_shape_manual(values = setNames(c(23, 16, 16),
+                       c("Published (ED Table 2)", "Revised, central settings", 
+                         unique(max_long$series))), name = NULL) +
+  scale_colour_manual(values = setNames(c("#d94801", "#08519c", "black"),
+                        c("Published (ED Table 2)", "Revised, central settings", 
+                          unique(max_long$series))), name = NULL) +
+  guides(colour = guide_legend(nrow = 2), shape = guide_legend(nrow = 2)) +
+  labs(caption = paste0("Light blue bars: revised model, range across muscle stress, muscle fraction, and soft-tissue modulus.\n", "Dashed line: ~10 degree small-deflection limit.")) +
+  scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.05))) +
+  facet_wrap(~ direction) +
+  xlab(NULL) + ylab("Angle (degrees)") +
+  theme_classic() +
+  theme(text = element_text(size = 11),
+        axis.text.x = element_text(angle = 35, hjust = 1, face = "italic"),
+        legend.position = "top",
+        strip.background = element_blank())
+PubVsNew
+#ggsave("ROM_published_vs_revised.png", plot = PubVsNew, width = 8, height = 4.5, units = "in")
+```
+
+
+### What limits the neck: column share of stiffness, and muscle needed for 5 degrees
+Left: the fraction of the neck's bending stiffness supplied by the vertebral column (the rest is soft tissue) at the central settings; the fish benchmarks are ~75% (hagfish notochord; Long et al. 2002) and ~17-29% (bony-fish abdominal column; Naughton et al. 2021). 
+
+Right: the percentage of the available muscle force needed to bend the neck 5 degrees; above 100% (dashed line), the muscles cannot reach 5 degrees. This measure stays in the small-deflection range even when the angles do not.
+```{r, fig.width = 8, fig.height = 4.5}
+cen_all <- subset(grid_results, E_method == central_E_method & noto == noto_source &
+                    E_soft_MPa == E_soft_central/1e6 & musc_frac == round(musc_central, 3) &
+                    pressure_kPa == P_central/1000)
+share_long <- rbind(
+  data.frame(TaxonShort = cen_all$TaxonShort, oval = cen_all$oval, 
+             direction = "Lateral flexion", value = 100*cen_all$col_share_lat),
+  data.frame(TaxonShort = cen_all$TaxonShort, oval = cen_all$oval, 
+             direction = "Extension",       value = 100*cen_all$col_share_dv))
+
+pct_long <- rbind(
+  data.frame(TaxonShort = cen_all$TaxonShort, oval = cen_all$oval, 
+             direction = "Lateral flexion", value = cen_all$pct_muscle_5deg_lat),
+  data.frame(TaxonShort = cen_all$TaxonShort, oval = cen_all$oval, 
+             direction = "Extension",       value = cen_all$pct_muscle_5deg_dv))
+
+pS <- ggplot(share_long, aes(x = TaxonShort, y = value, colour = direction)) +
+  geom_hline(yintercept = 75, linetype = "dotted", colour = "grey40") +
+  geom_point(size = 2.5, position = position_dodge(width = 0.5)) +
+  annotate("text", x = 0.6, y = 110, label = "hagfish notochord (75%)", 
+           hjust = 0, size = 3, colour = "grey30") +
+  annotate("text", x = 0.6, y = 22.5, label = "bony-fish column, abdomen (17-29%)", 
+           hjust = 0, size = 3, colour = "grey30") +
+  annotate("rect", xmin = -Inf, xmax = Inf, ymin = 17, ymax = 29, alpha = 0.15, fill = "grey50") +
+  scale_colour_manual(values = c("Lateral flexion" = "#08519c", "Extension" = "#d94801"), name = NULL) +
+  scale_y_log10(labels = number_format(accuracy = 0.1)) +
+  xlab(NULL) + ylab("Column share of neck stiffness (%)") +
+  theme_classic() +
+  theme(text = element_text(size = 11),
+        axis.text.x = element_text(angle = 35, hjust = 1, face = "italic"),
+        legend.position = "top")
+
+pM <- ggplot(pct_long, aes(x = TaxonShort, y = value, colour = direction)) +
+  geom_hline(yintercept = 100, linetype = "dashed", colour = "grey40") +
+  geom_point(size = 2.5, position = position_dodge(width = 0.5)) +
+  annotate("text", x = 0.6, y = 140, label = "muscles cannot reach 5 degrees", 
+           hjust = 0, size = 3, colour = "grey30") +
+  scale_colour_manual(values = c("Lateral flexion" = "#08519c", "Extension" = "#d94801"), name = NULL) +
+  scale_y_log10(labels = number_format(accuracy = 1)) +
+  xlab(NULL) + ylab("Muscle force needed for 5 degrees (% of available)") +
+  theme_classic() +
+  theme(text = element_text(size = 11),
+        axis.text.x = element_text(angle = 35, hjust = 1, face = "italic"),
+        legend.position = "top", legend.box = "vertical")
+
+Limits <- plot_grid(pS, pM, ncol = 2, align = "h", axis = "tb")
+Limits
+#ggsave("ROM_what_limits.png", plot = Limits, width = 8, height = 4.5, units = "in")
+```
+
+
+### Published vs. corrected E, across muscle stress and muscle fraction
+Each panel shows one taxon. The x-axis is the muscle fraction, line type is the muscle stress, and colour is the model:
+
+- **Published E, column only:** the paper's method with the published moduli (1.82 GPa lateral, 1.35 GPa dorsoventral).
+- **Corrected E, column only:** the same method with the corrected sturgeon moduli (contact + Timoshenko, Position 1). This isolates the effect of the calculation errors.
+- **Corrected E, column + soft tissue:** the revised model (section 3), with the other settings at their central values.
+
+All three use the same muscle force (the muscle area for each direction from section 3), so the only differences are the stiffness and, for the revised model, the muscle line of action. The column-only lines use the paper's method (a sideways push on the head); the revised model uses the muscle line of action from section 3. `oval_plot` sets which reading of the Supplementary Fig. 3 ovals is used; "full" is the corrected reading.
+```{r, fig.width = 11, fig.height = 5.5}
+oval_plot <- "full"            # "full" (corrected) or "semi" (as published)
+oval_full <- (oval_plot == "full")
+
+cmp_settings <- expand.grid(Taxon = geo$Taxon, pressure = pressures, musc_frac = musc_fracs,
+                            stringsAsFactors = FALSE)
+mods <- c("Published E, column only", "Corrected E, column only", 
+          "Corrected E, column + soft tissue")
+
+cmp <- data.frame()
+for (k in 1:nrow(cmp_settings)) {
+  s  <- cmp_settings[k, ]
+  tx <- taxa[taxa$Taxon == s$Taxon, ]
+
+  # revised model (column + soft tissue) at central soft-tissue modulus; 
+  # also gives the muscle forces
+  out <- neck_mobility(s$Taxon, E_soft_central, s$musc_frac, s$pressure,
+                       E_noto_mean, E_joint, oval_full)
+
+  # column only (paper's method): triangle I, published or corrected E, sideways push
+  ang_pub_lat <- push_angle_deg(out$muscle_force_lat_N, tx$L, E_pub_lat, tx$I_lat)
+  ang_pub_dv  <- push_angle_deg(out$muscle_force_dv_N,  tx$L, E_pub_dv,  tx$I_dv)
+  ang_cor_lat <- push_angle_deg(out$muscle_force_lat_N, tx$L, E_cor_lat, tx$I_lat)
+  ang_cor_dv  <- push_angle_deg(out$muscle_force_dv_N,  tx$L, E_cor_dv,  tx$I_dv)
+
+  cmp <- rbind(cmp, data.frame(
+    TaxonShort = taxon_short[match(s$Taxon, taxon_order)],
+    musc_frac = s$musc_frac, pressure_kPa = s$pressure/1000,
+    model = rep(mods, 2),
+    direction = rep(c("Lateral flexion", "Extension"), each = 3),
+    angle = c(ang_pub_lat, ang_cor_lat, out$lateral_deg, ang_pub_dv, ang_cor_dv, out$dorsal_deg)))
+}
+cmp$TaxonShort <- factor(cmp$TaxonShort, levels = taxon_short)
+cmp$direction  <- factor(cmp$direction, levels = c("Lateral flexion", "Extension"))
+cmp$model      <- factor(cmp$model, levels = c("Published E, column only", 
+                                               "Corrected E, column only",
+                                               "Corrected E, column + soft tissue"))
+cmp$pressure_kPa <- factor(cmp$pressure_kPa)
+
+EpubVsNew <- ggplot(cmp, aes(x = musc_frac, y = angle, colour = model,
+                             linetype = pressure_kPa, group = interaction(model, pressure_kPa))) +
+  geom_hline(yintercept = 10, linetype = "dashed", colour = "grey60") +
+  geom_line(linewidth = 0.7) +
+  geom_point(size = 1.6) +
+  scale_colour_manual(values = c("Published E, column only" = "#d94801",
+                                 "Corrected E, column only" = "grey40",
+                                 "Corrected E, column + soft tissue" = "#08519c"), 
+                      name = NULL) +
+  scale_linetype_manual(values = c("150" = "dotted", "200" = "solid", "300" = "longdash"),
+                        name = "Muscle stress (kPa)") +
+  scale_x_continuous(breaks = round(musc_fracs, 2), 
+                     labels = c("1/10", "1/8", "1/6", "1/4", "1/2"),
+                     expand = expansion(mult = 0.15)) +
+  scale_y_log10(labels = number_format(accuracy = 0.1)) +
+  facet_grid(direction ~ TaxonShort) +
+  xlab("Muscle fraction of half-oval") + ylab("Angle (degrees)") +
+  theme_classic() +
+  theme(text = element_text(size = 11),
+        strip.background = element_blank(),
+        strip.text.x = element_text(face = "italic"),
+        panel.spacing.x = unit(1, "lines"),
+        legend.position = "top", legend.box = "vertical")
+EpubVsNew
+#ggsave("ROM_publishedE_vs_correctedE.png", plot = EpubVsNew, width = 11, height = 5.5, units = "in")
+```
+
+## Rotation
+Torque for 5 degrees of rotation from the column alone (triangle J, corrected G), shown in part 2 above (`torque5_col_Nm`). With the corrected units these are hundredths of a N·m, comparable to the torques measured when twisting the sturgeon columns by 30 degrees, rather than the 200-746 N·m in Extended Data Table 1. Soft tissue would add torsional stiffness in the same way it adds bending stiffness; this is not modelled here.
